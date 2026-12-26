@@ -1367,17 +1367,8 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			}
 		}
 
-		// Select finalAns: prefer "message_end" event, skip
-		// "workflow_finished" (emitted last by the canvas but not the
-		// final answer), and fall back to the first non-terminal event.
-		if ev.Type == "message_end" {
-			copy := ev
-			finalAns = &copy
-		}
-		if ev.Type == "workflow_finished" {
-			continue
-		}
-		if finalAns == nil {
+		if ev.Type == "message_end" || ev.Type == "waiting_for_user" ||
+			(finalAns == nil && ev.Type != "workflow_finished") {
 			copy := ev
 			finalAns = &copy
 		}

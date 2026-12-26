@@ -1149,6 +1149,67 @@ func TestAgentChatCompletions_NonStreamingPreservesThinkMarkers(t *testing.T) {
 	}
 }
 
+func TestAgentChatCompletions_NonStreamingReturnsWaitingForUser(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, test := range []struct {
+		name    string
+		events  []canvas.RunEvent
+		content string
+	}{
+		{name: "before any message"},
+		{
+			name: "after a completed message",
+			events: []canvas.RunEvent{
+				{Type: "message", Data: `{"content":"Select a city"}`},
+				{Type: "message_end", Data: `{}`},
+			},
+			content: "Select a city",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/chat/completions",
+				strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Set("user", &entity.User{ID: "u1"})
+			ctx.Set("user_id", "u1")
+
+			events := []canvas.RunEvent{{Type: "workflow_started", Data: `{}`}}
+			events = append(events, test.events...)
+			events = append(events, canvas.RunEvent{
+				Type: "waiting_for_user", MessageID: "msg-1", SessionID: "sess-1",
+				Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`,
+			}, canvas.RunEvent{Type: "done"})
+			handler := &AgentHandler{chatRunner: &stubChatRunner{events: events}}
+			handler.AgentChatCompletions(ctx)
+
+			var response struct {
+				Data struct {
+					Event     string
+					SessionID string `json:"session_id"`
+					MessageID string `json:"message_id"`
+					Data      struct {
+						canvas.WaitingForUserEvent
+						Content string
+					}
+				}
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			answer := response.Data
+			if answer.Event != "waiting_for_user" || answer.SessionID != "sess-1" || answer.MessageID != "msg-1" {
+				t.Fatalf("expected the waiting event and its identifiers, got %s", recorder.Body.String())
+			}
+			form := answer.Data
+			if form.CpnID != "form-1" || form.Tips != "Where?" || form.Inputs["city"] == nil || form.Content != test.content {
+				t.Errorf("incorrect form or accumulated content: %s", recorder.Body.String())
+			}
+		})
+	}
+}
+
 type emptySessionCaptureRunner struct {
 	sessionID        string
 	trustedSessionID string
